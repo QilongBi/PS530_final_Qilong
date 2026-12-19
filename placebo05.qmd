@@ -1,0 +1,406 @@
+---
+title: "Placebo Tests (Jiang & Yang 2016, Figure 5 and Table 3)"
+format:
+  html:
+    toc: true
+    embed-resources: true
+execute:
+  warning: false
+  message: false
+---
+
+This file reproduces the two placebo tests in the paper. The first varies the cutoff date within the 2006 survey. The second applies the 2006 cutoff to the 2005 survey.
+
+# Setup
+
+```{r}
+#| label: setup
+#| results: hide
+# install.packages(c("tidyverse", "haven", "WeightIt", "cobalt", "fixest"))
+library(tidyverse)
+library(haven)
+library(WeightIt)
+library(cobalt)
+library(fixest)
+
+Sys.setlocale("LC_TIME", "C")
+setFixest_ssc(ssc(K.fixef = "full"))
+setFixest_estimation(fixef.rm = "none")
+
+data_dir <- "lying_or_believing_replication_materials/Replication"
+```
+
+# Placebo 1: alternative cutoff dates (Figure 5)
+
+This test uses the 2006 survey. It replaces the actual cutoff (September 26) with every date from September 12 to October 28 and re-estimates the DID each time. If the purge drove the results, the estimates should peak at or near the actual date.
+
+## Load data
+
+The file holds five imputed data sets (`_mi_m` = 1 to 5; 0 is the unimputed original). The sample is restricted to provinces surveyed both before and after the cutoff (`inbetween == 1`).
+
+```{r}
+#| label: load-data-2006
+cgss06 <- read_dta(file.path(data_dir, "data_cgss06.dta"), encoding = "GB18030") |>
+  zap_labels() |>
+  rename(imp = `_mi_m`) |>
+  filter(inbetween == 1, imp > 0) |>
+  mutate(sh = as.integer(provid == "31"), wc = factor(wc)) |>
+  select(imp, serial, sh, date, qs2, local_num, ebal2, chentreatxsh,
+         support_fc, actual_fc, pfindex2,
+         age, female, eth, marriage, college, hukou, party, sector,
+         working, miliexp, wc, reli, negexp, mili, attrition, qs_reject, qs_relia)
+
+count(cgss06, imp)
+```
+
+## Check against Table 2
+
+With the actual cutoff and entropy balancing weights, this specification should return Model 6 of Table 2: 0.351 (0.185) for expressed support and -0.591 (0.235) for actual support. Estimates are pooled over imputations with Rubin's rules.
+
+```{r}
+#| label: check-table-2
+setFixest_fml(
+  ..controls06 = ~ age + female + eth + marriage + college + hukou + party +
+    sector + working + miliexp + wc
+)
+
+feols(
+  c(support_fc, actual_fc, pfindex2) ~ chentreatxsh + ..controls06 | local_num + date,
+  data = cgss06, weights = ~ebal2, cluster = ~qs2, split = ~imp
+) |>
+  coeftable() |>
+  as_tibble() |>
+  filter(coefficient == "chentreatxsh") |>
+  summarise(
+    beta = mean(Estimate),
+    se   = sqrt(mean(`Std. Error`^2) + (1 + 1 / n()) * var(Estimate)),
+    .by  = lhs
+  )
+```
+
+## Estimate one DID per cutoff date
+
+One Shanghai-by-after indicator is built per cutoff date. `sw()` then enters these indicators one at a time, so each cutoff gets its own regression, and `split` repeats them by imputation. Treatment and Shanghai main effects are absorbed by the date and district fixed effects.
+
+```{r}
+#| label: cutoff-estimates
+cutoffs  <- seq(make_date(2006, 9, 12), make_date(2006, 10, 28), by = "day")
+cut_vars <- format(cutoffs, "cut_%Y%m%d")
+
+cut_data <- (outer(cgss06$date, cutoffs, ">=") * cgss06$sh) |>
+  as_tibble(.name_repair = ~cut_vars) |>
+  bind_cols(cgss06)
+
+fit_unweighted <- feols(
+  c(support_fc, actual_fc, pfindex2) ~ sw(.[, cut_vars]) + ..controls06 | local_num + date,
+  data = cut_data, cluster = ~qs2, split = ~imp
+)
+fit_weighted <- feols(
+  c(support_fc, actual_fc, pfindex2) ~ sw(.[, cut_vars]) + ..controls06 | local_num + date,
+  data = cut_data, weights = ~ebal2, cluster = ~qs2, split = ~imp
+)
+
+cutoff_est <- bind_rows(
+  unweighted = as_tibble(coeftable(fit_unweighted)),
+  weighted   = as_tibble(coeftable(fit_weighted)),
+  .id = "scheme"
+) |>
+  filter(str_starts(coefficient, "cut_")) |>
+  mutate(cutoff = ymd(str_remove(coefficient, "cut_"))) |>
+  summarise(
+    beta = mean(Estimate),
+    se   = sqrt(mean(`Std. Error`^2) + (1 + 1 / n()) * var(Estimate)),
+    .by  = c(scheme, lhs, cutoff)
+  ) |>
+  mutate(
+    lb      = beta - 1.65 * se,
+    ub      = beta + 1.65 * se,
+    outcome = fct_recode(
+      fct_relevel(lhs, "support_fc", "actual_fc", "pfindex2"),
+      "Expressed Support"   = "support_fc",
+      "Actual Support"      = "actual_fc",
+      "Falsification Index" = "pfindex2"
+    )
+  )
+```
+
+## Figure 5
+
+The published figure uses the unweighted estimates and starts on September 14.
+
+```{r}
+#| label: fig-cutoff
+#| fig-cap: "Testing different cutoff dates. Bars are 90% confidence intervals; the dashed line marks September 26, 2006."
+#| fig-width: 8
+#| fig-height: 8
+cutoff_est |>
+  filter(scheme == "unweighted", cutoff >= make_date(2006, 9, 14)) |>
+  ggplot(aes(cutoff, beta)) +
+  geom_hline(yintercept = 0, linetype = "dotted", colour = "red") +
+  geom_vline(xintercept = make_date(2006, 9, 26), linetype = "dashed") +
+  geom_line() +
+  geom_pointrange(aes(ymin = lb, ymax = ub), size = 0.2) +
+  facet_wrap(~outcome, ncol = 1) +
+  scale_x_date(breaks = seq(make_date(2006, 9, 14), make_date(2006, 10, 26), by = "week"),
+               date_labels = "%b %d") +
+  labs(x = NULL, y = "Coefficient Estimates") +
+  theme_bw()
+```
+
+## Where do the estimates peak?
+
+```{r}
+#| label: peak-dates
+cutoff_est |>
+  summarise(
+    max_date = cutoff[which.max(beta)], max_beta = max(beta),
+    min_date = cutoff[which.min(beta)], min_beta = min(beta),
+    .by = c(scheme, outcome)
+  )
+```
+
+Notes:
+
+- The paper describes this test as rerunning Model 6 of Table 2, which is weighted. The original code for the figure has no weights, and only the unweighted estimates match the published figure.
+- Unweighted, expressed support and the falsification index both peak on September 26, as the paper reports. Weighted, they do not: expressed support peaks on September 18, and the falsification index is highest on September 12, with September 25 and 26 close behind.
+- The text gives the range as September 12 to October 28, but the figure starts on September 14. The unweighted minimum for actual support (September 13) falls in the omitted part.
+- The original loop creates `chen` (the alternative cutoff) but puts `chentreat` (the actual cutoff) in the regression. This file uses the alternative cutoff, which is what reproduces the figure.
+
+## Entropy balancing recomputed for every cutoff
+
+The weighted estimates above reuse weights built for September 26, which need not balance the groups at other dates. Here the full sample is rebalanced separately for each cutoff, so that respondents interviewed before that date match those interviewed on or after it. The covariates are the ones in the authors' `ebalance` command. Two things differ from that command:
+
+- The authors start from survey weights. The released 2006 data do not contain them, so this section starts from equal weights.
+- Only six respondents have the lowest reliability rating (`qs_relia == 4`), all interviewed from September 29 on. Exact balance on that category is impossible for earlier cutoffs, so ratings 3 and 4 are merged.
+
+The cutoffs run from September 14, as in the published figure. On September 12 and 13 too few respondents were interviewed before the cutoff (28 and 65) for the algorithm to converge.
+
+```{r}
+#| label: rebalance
+eb_cutoffs <- cutoffs[cutoffs >= make_date(2006, 9, 14)]
+
+# Covariates are identical across imputations, so each cutoff is balanced once
+balance_data <- cgss06 |>
+  filter(imp == 1) |>
+  mutate(qs_reject = factor(qs_reject), qs_relia = factor(pmin(qs_relia, 3)))
+
+eb_fits <- map(eb_cutoffs, \(k) weightit(
+  after ~ age + female + eth + reli + marriage + college + hukou + party + sector +
+    working + negexp + mili + attrition + qs_reject + qs_relia,
+  data = mutate(balance_data, after = as.integer(date >= k)),
+  method = "ebal", estimand = "ATT"
+))
+
+# Scale weights as Stata's ebalance does: 1 after the cutoff, and the same total before it
+eb_weights <- map(eb_fits, \(fit) if_else(
+  fit$treat == 1, 1, fit$weights / sum(fit$weights[fit$treat == 0]) * sum(fit$treat == 1)
+))
+```
+
+Balance check: the largest absolute standardized difference after weighting, and the effective number of respondents before the cutoff.
+
+```{r}
+#| label: rebalance-check
+tibble(
+  cutoff   = eb_cutoffs,
+  n_before = map_dbl(eb_fits, \(fit) sum(fit$treat == 0)),
+  ess      = map2_dbl(eb_fits, eb_weights, \(fit, w) ESS(w[fit$treat == 0])),
+  max_diff = map_dbl(eb_fits, \(fit) max(abs(bal.tab(fit, binary = "std")$Balance$Diff.Adj)))
+) |>
+  as.data.frame() |>
+  print(digits = 2)
+```
+
+```{r}
+#| label: rebalance-estimates
+rebalanced_est <- map2(eb_cutoffs, eb_weights, \(k, w) {
+  feols(
+    c(support_fc, actual_fc, pfindex2) ~ after_sh + ..controls06 | local_num + date,
+    data = mutate(cgss06, after_sh = (date >= k) * sh, w = w[match(serial, balance_data$serial)]),
+    weights = ~w, cluster = ~qs2, split = ~imp
+  ) |>
+    coeftable() |>
+    as_tibble() |>
+    filter(coefficient == "after_sh") |>
+    mutate(cutoff = k)
+}) |>
+  list_rbind() |>
+  summarise(
+    beta = mean(Estimate),
+    se   = sqrt(mean(`Std. Error`^2) + (1 + 1 / n()) * var(Estimate)),
+    .by  = c(lhs, cutoff)
+  ) |>
+  mutate(
+    scheme  = "rebalanced",
+    lb      = beta - 1.65 * se,
+    ub      = beta + 1.65 * se,
+    outcome = factor(lhs, c("support_fc", "actual_fc", "pfindex2"), levels(cutoff_est$outcome))
+  )
+```
+
+```{r}
+#| label: fig-cutoff-rebalanced
+#| fig-cap: "Figure 5 with entropy balancing recomputed for every cutoff date (black; bars are 90% confidence intervals). The orange line repeats the unweighted estimates of the published figure. The dashed line marks September 26, 2006."
+#| fig-width: 8
+#| fig-height: 8
+ggplot(rebalanced_est, aes(cutoff, beta)) +
+  geom_hline(yintercept = 0, linetype = "dotted", colour = "red") +
+  geom_vline(xintercept = make_date(2006, 9, 26), linetype = "dashed") +
+  geom_line(
+    data = filter(cutoff_est, scheme == "unweighted", cutoff %in% eb_cutoffs),
+    aes(colour = "Unweighted (published)"), linewidth = 0.8
+  ) +
+  geom_line(aes(colour = "Rebalanced at each cutoff")) +
+  geom_pointrange(aes(ymin = lb, ymax = ub), size = 0.2) +
+  facet_wrap(~outcome, ncol = 1) +
+  scale_colour_manual(values = c("Rebalanced at each cutoff" = "black",
+                                 "Unweighted (published)" = "#f47230")) +
+  scale_x_date(breaks = seq(make_date(2006, 9, 14), make_date(2006, 10, 26), by = "week"),
+               date_labels = "%b %d") +
+  labs(x = NULL, y = "Coefficient Estimates", colour = NULL) +
+  theme_bw() +
+  theme(legend.position = "top")
+```
+
+Estimates at the peak, at the actual cutoff, and for the unweighted version over the same dates:
+
+```{r}
+#| label: rebalanced-peaks
+bind_rows(rebalanced_est, filter(cutoff_est, scheme == "unweighted", cutoff %in% eb_cutoffs)) |>
+  summarise(
+    max_date = cutoff[which.max(beta)], max_beta = max(beta),
+    min_date = cutoff[which.min(beta)], min_beta = min(beta),
+    beta_sep26 = beta[cutoff == make_date(2006, 9, 26)],
+    se_sep26   = se[cutoff == make_date(2006, 9, 26)],
+    .by = c(scheme, outcome)
+  ) |>
+  as.data.frame() |>
+  print(digits = 3)
+```
+
+Notes:
+
+- The main result of the figure survives. The falsification index still peaks on September 26 (0.533, against 0.527 without weights), and actual support now reaches its minimum on that date (-0.509).
+- Expressed support no longer has its maximum on September 26 (0.320). It is higher around October 9-10 (0.360 and 0.373) and on two of the last cutoffs shown: October 26 (0.470) and October 28 (0.566, the overall maximum).
+- The estimates from October 23 on are unreliable: at most 37 Shanghai respondents were interviewed on or after those dates, and the standard errors are roughly twice as large.
+- With reused September 26 weights the peaks moved to September 18 and 12. Rebalancing removes that shift, which suggests it came from applying weights to groups they were not built for.
+- The September 26 estimates differ from Table 2 (0.351 and -0.591) because the survey weights are unavailable and the two lowest reliability ratings are merged.
+- The weights balance the pooled sample before and after each cutoff, not respondents within Shanghai.
+
+# Placebo 2: the 2005 survey (Table 3)
+
+This part is an R version of `Do placebo05.do`, using `data_05placebo.dta`. It applies the date of the 2006 purge (September 26) to the 2005 survey. If the 2006 change in happiness were only seasonal, a similar change should appear in 2005.
+
+## Load data
+
+```{r}
+#| label: load-data-2005
+raw <- read_dta(file.path(data_dir, "data_05placebo.dta"), encoding = "GB18030")
+
+dim(raw)
+```
+
+## Treatment and sample
+
+`sat` is standardized on the full sample **before** filtering, as in the original code. The filter keeps only provinces with respondents both before and after the cutoff (`inbetween` in the original code).
+
+```{r}
+#| label: treatment
+cutoff <- make_date(2005, 9, 25)
+
+df <- raw |>
+  zap_labels() |>
+  mutate(
+    date      = make_date(2005, qh01_1a, qh01_1b),
+    chentreat = as.integer(date > cutoff),
+    sh        = as.integer(qs2a == 31),
+    sat       = as.numeric(scale(qe03))
+  ) |>
+  filter(n_distinct(chentreat) == 2, .by = qs2a)
+
+count(df, sh, chentreat)
+```
+
+## Covariates
+
+```{r}
+#| label: covariates
+df <- df |>
+  mutate(
+    age     = 2005 - qa3_01,
+    female  = as.integer(qa2_01 == 2),
+    eth     = as.integer(between(qa4_01, 2, 8)),
+    hukou   = as.integer(qa5_01 %in% 1:2),
+    working = as.integer(qa7_01 %in% c(1:3, 6, 7)),
+    college = as.integer(qb03b >= 20),
+    party   = as.integer(qb04a == 1),
+    sector  = as.integer(between(qb09f, 1, 3)),
+    income  = if_else(qb12b %in% c(-9902, -9901), NA, qb12b),
+    qs_reject = factor(qh03),
+    qs_relia  = factor(qh08)
+  ) |>
+  mutate(
+    incpct5 = findInterval(
+      income, quantile(income, 1:4 / 5, type = 2, na.rm = TRUE),
+      left.open = TRUE
+    ) + 1,
+    .by = qs2a
+  ) |>
+  mutate(wc = factor(case_match(incpct5, 1 ~ 0, 2:4 ~ 1, 5 ~ 2, NA ~ 3)))
+
+count(df, wc)
+```
+
+## Entropy balancing
+
+```{r}
+#| label: entropy-balance
+eb <- weightit(
+  chentreat ~ age + female + eth + college + hukou + party + sector + working +
+    qs_reject + qs_relia,
+  data = df, method = "ebal", estimand = "ATT",
+  base.weights = df$weight
+)
+
+df <- df |>
+  mutate(eb2 = eb$weights) |>
+  mutate(eb2 = if_else(chentreat == 1, 1, eb2 / sum(eb2) * sum(df$chentreat)),
+         .by = chentreat)
+
+bal.tab(eb, un = TRUE, binary = "std")
+```
+
+## Regressions
+
+Models 1-3 use the Shanghai sample only and compare respondents before and after the cutoff (survey weights, `weight`). Models 4-6 are difference-in-differences on the full retained sample (entropy balancing weights, `eb2`). Standard errors are clustered by survey location, `qs2`.
+
+```{r}
+#| label: models
+setFixest_fml(
+  ..controls = ~ age + female + eth + college + hukou + party + sector + working + wc
+)
+
+shanghai <- filter(df, sh == 1)
+
+models <- list(
+  "(1)" = feols(sat ~ chentreat, shanghai, weights = ~weight, cluster = ~qs2),
+  "(2)" = feols(sat ~ chentreat | qs2b, shanghai, weights = ~weight, cluster = ~qs2),
+  "(3)" = feols(sat ~ chentreat + ..controls | qs2b, shanghai, weights = ~weight, cluster = ~qs2),
+  "(4)" = feols(sat ~ chentreat + chentreat:sh | qs2b, df, weights = ~eb2, cluster = ~qs2),
+  "(5)" = feols(sat ~ chentreat + chentreat:sh + ..controls | qs2b, df, weights = ~eb2, cluster = ~qs2),
+  "(6)" = feols(sat ~ chentreat + chentreat:sh + ..controls | qs2b + date, df, weights = ~eb2, cluster = ~qs2)
+)
+```
+
+## Results
+
+```{r}
+#| label: placebo-summary
+map(models, summary)
+```
+
+Notes:
+
+- Treatment is dropped from model (6) because it is fully determined by date and cannot be identified separately from the date fixed effects. The 0.120 (0.269) in the paper is reproduced when the last date (December 28) is the one dropped for collinearity; its value depends on which date is dropped and has no substantive meaning. The interaction term is unaffected.
+- The table note in the paper says entropy balancing is used in all models, but the original code uses the survey weight `weight` in models 1-3. This file follows the code.
+- The original code labels model 5 as having date fixed effects and no covariates, but its regression command does the opposite. The output above follows the actual specification.

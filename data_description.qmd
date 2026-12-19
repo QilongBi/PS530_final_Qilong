@@ -1,0 +1,129 @@
+---
+title: "Describing the Data: Jiang & Yang (2016)"
+format:
+  html:
+    toc: false
+    embed-resources: true
+    code-fold: true
+execute:
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+#| results: hide
+library(tidyverse)
+library(haven)
+
+Sys.setlocale("LC_TIME", "C")
+theme_set(
+  theme_minimal(base_size = 12) +
+    theme(legend.position = "top", legend.justification = "left",
+          panel.grid.minor = element_blank(),
+          strip.text = element_text(face = "bold", hjust = 0))
+)
+period_cols <- c("Before September 26" = "#257de0", "From September 26" = "#f47230")
+
+measures <- tribble(
+  ~name,          ~measure,                     ~type,
+  "comp",         "Compliance",                 "Expressed support",
+  "respgov",      "Government over law",        "Expressed support",
+  "demo2",        "Development over democracy", "Expressed support",
+  "sat",          "Happiness",                  "Actual support",
+  "legalcynic",   "Judicial independence",      "Actual support",
+  "cadrebenefit", "Officials benefited most",   "Actual support"
+) |>
+  mutate(type = fct_inorder(type), measure = fct_rev(fct_inorder(measure)))
+
+# _mi_m == 0 is the original data, before multiple imputation
+sample06 <- read_dta(
+  "lying_or_believing_replication_materials/Replication/data_cgss06.dta",
+  encoding = "GB18030"
+) |>
+  zap_labels() |>
+  filter(`_mi_m` == 0, inbetween == 1) |>
+  mutate(
+    region = if_else(provid == "31", "Shanghai", "Other 11 provinces") |>
+      fct_relevel("Shanghai"),
+    period = if_else(chentreat == 1, "From September 26", "Before September 26")
+  )
+
+long06 <- sample06 |>
+  select(region, period, all_of(measures$name)) |>
+  pivot_longer(all_of(measures$name)) |>
+  left_join(measures, by = "name")
+```
+
+**Source and sample size.** The study uses the 2006 wave of the Chinese General Social Survey (CGSS), a national survey conducted from September to November 2006. The full wave has 10,151 respondents in 28 provinces. The authors keep only provinces with interviews both before and after September 26, the first day after Chen Liangyu's dismissal was announced. This leaves **5,046 respondents in 12 provinces**, of whom 400 live in Shanghai (119 interviewed before and 281 after; @fig-timing). The CGSS 2005 wave serves as a placebo sample (5,623 respondents), and a separate 2013 online experiment (*n* = 311) tests how sensitive the questions are.
+
+**Unit of observation and analysis.** Both are the individual respondent. Each person was interviewed once, so the data are repeated daily cross-sections, not a panel: the study compares different people interviewed before and after the event. Treatment does not vary person by person but by interview date and region, and standard errors are clustered by survey location (483 in the sample).
+
+**Key variables.** The summary output below covers them. The outcomes are two sets of attitudes: three politically sensitive questions (*expressed* support) and three less sensitive ones (*actual* support). The authors combine each set into an index; the gap between the two indices measures preference falsification. In the raw data, all three expressed-support items rise in Shanghai after the announcement, while happiness and perceived judicial independence fall; changes elsewhere are small (@fig-outcomes). The main explanatory variable is Treatment × Shanghai. Demographics, district fixed effects, and date fixed effects address confounding. Party membership, sector, education, age, income, and internet use are examined as moderators. The proposed mechanism, perceived political pressure, is not measured directly, so no mediator is tested; interviewer age is used only as an indirect proxy for pressure.
+
+**Missingness.** Missing answers are concentrated in the political questions (@fig-missing). Four of the six outcome items have 8% to 11% missing, while happiness and the beneficiary question have none (the latter offered no "don't know" option). As a result, 3,983 respondents (79%) answered all six items. Missingness does not look completely random: outside Shanghai, it is 3 to 5 points higher before September 26 than after for three of the four items (compliance barely differs). The sensitive questions are missing only slightly more often on average than judicial independence (9.5% versus 8.7%). Income is also unreported for 11% of the sample, and for 22% in Shanghai; the authors keep these people as a separate "not reported" category. The demographic controls have no missing values in the released file. The authors handle missing outcomes with five multiply imputed data sets, which assumes that missingness can be explained by observed variables. That is a real concern here, because declining to answer may itself be a response to political pressure.
+
+```{r}
+#| label: summary-variables
+#| code-fold: false
+sample06 |>
+  mutate(Shanghai = as.integer(provid == "31"),
+         wc = factor(wc, levels = 0:3,
+                     labels = c("Bottom 20%", "Middle 60%", "Top 20%", "Not reported"))) |>
+  select(Compliance = comp, `Gov. over law` = respgov, `Dev. over democracy` = demo2,
+         Happiness = sat, `Judicial indep.` = legalcynic, `Officials benefited` = cadrebenefit,
+         Treatment = chentreat, Shanghai, Age = age, Female = female, Minority = eth,
+         Married = marriage, College = college, `Urban hukou` = hukou, `Party member` = party,
+         `State sector` = sector, Working = working, Military = miliexp, `Income group` = wc) |>
+  summary()
+```
+
+```{r}
+#| label: fig-timing
+#| fig-cap: "Interviews per day in the analysis sample. The vertical scales differ between panels."
+#| fig-width: 8
+#| fig-height: 4.2
+ggplot(sample06, aes(date, fill = period)) +
+  geom_bar(width = 0.8) +
+  geom_text(
+    data = count(sample06, region, period),
+    aes(x = if_else(period == "From September 26", make_date(2006, 11, 14), make_date(2006, 9, 5)),
+        y = Inf, label = paste0("n = ", scales::comma(n)),
+        hjust = if_else(period == "From September 26", 1, 0)),
+    vjust = 1.5, colour = "#666666", inherit.aes = FALSE
+  ) +
+  facet_wrap(~region, ncol = 1, scales = "free_y") +
+  scale_fill_manual(values = period_cols) +
+  scale_x_date(date_breaks = "2 weeks", date_labels = "%b %d") +
+  labs(x = NULL, y = "Interviews", fill = NULL)
+```
+
+```{r}
+#| label: fig-missing
+#| fig-cap: "Share of respondents with no valid answer, by question, region, and period."
+#| fig-width: 8
+#| fig-height: 3.6
+long06 |>
+  summarise(missing = mean(is.na(value)), .by = c(region, period, measure)) |>
+  ggplot(aes(missing, measure)) +
+  geom_line(aes(group = measure), colour = "#bbbbbb") +
+  geom_point(aes(colour = period), size = 3, position = position_dodge(width = 0.35)) +
+  facet_wrap(~region) +
+  scale_colour_manual(values = period_cols) +
+  scale_x_continuous(labels = scales::percent, limits = c(0, NA)) +
+  labs(x = "Missing", y = NULL, colour = NULL)
+```
+
+```{r}
+#| label: fig-outcomes
+#| fig-cap: "Mean of each outcome before and after the announcement, in standard deviations. Unweighted, observed answers only. Bars are approximate 95% intervals that ignore clustering, so they are too narrow for formal inference."
+#| fig-width: 8
+#| fig-height: 4.6
+ggplot(long06, aes(value, measure, colour = period)) +
+  geom_vline(xintercept = 0, colour = "#bbbbbb") +
+  stat_summary(fun.data = mean_se, fun.args = list(mult = 1.96), na.rm = TRUE,
+               size = 0.6, position = position_dodge(width = 0.5)) +
+  facet_grid(type ~ region, scales = "free_y", space = "free_y") +
+  scale_colour_manual(values = period_cols) +
+  labs(x = "Mean (standardized)", y = NULL, colour = NULL)
+```

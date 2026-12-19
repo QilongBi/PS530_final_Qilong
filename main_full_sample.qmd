@@ -1,0 +1,88 @@
+---
+title: "Main Analysis Without Entropy Balancing (Jiang & Yang 2016, Table 2 items)"
+format:
+  html:
+    embed-resources: true
+execute:
+  warning: false
+  message: false
+---
+
+This file re-estimates the six single-item outcomes of Table 2 (columns 1-3 of both panels) on the full sample without entropy balancing weights. The authors' weighted version is estimated alongside for comparison. Everything else follows the original code: district and date fixed effects, controls, five imputed data sets, and standard errors clustered by survey location.
+
+```{r}
+#| label: setup
+library(tidyverse)
+library(haven)
+library(fixest)
+
+setFixest_ssc(ssc(K.fixef = "full"))
+setFixest_estimation(fixef.rm = "none")
+
+outcomes <- c("comp", "respgov", "demo2", "sat", "legalcynic", "cadrebenefit")
+
+cgss06 <- read_dta(
+  "lying_or_believing_replication_materials/Replication/data_cgss06.dta",
+  encoding = "GB18030"
+) |>
+  zap_labels() |>
+  rename(imp = `_mi_m`) |>
+  filter(inbetween == 1, imp > 0) |>
+  mutate(wc = factor(wc))
+
+count(cgss06, imp)
+```
+
+## Models
+
+The main effects of Treatment and Shanghai are absorbed by the date and district fixed effects.
+
+```{r}
+#| label: models
+setFixest_fml(
+  ..controls = ~ age + female + eth + marriage + college + hukou + party +
+    sector + working + miliexp + wc
+)
+
+unweighted <- feols(
+  .[outcomes] ~ chentreatxsh + ..controls | local_num + date,
+  data = cgss06, cluster = ~qs2, split = ~imp
+)
+weighted <- feols(
+  .[outcomes] ~ chentreatxsh + ..controls | local_num + date,
+  data = cgss06, weights = ~ebal2, cluster = ~qs2, split = ~imp
+)
+```
+
+## Results
+
+Treatment x Shanghai, pooled over the five imputations with Rubin's rules. The weighted rows should match Table 2.
+
+```{r}
+#| label: results
+bind_rows(
+  "no weights"        = as_tibble(coeftable(unweighted)),
+  "entropy balancing" = as_tibble(coeftable(weighted)),
+  .id = "weights"
+) |>
+  filter(coefficient == "chentreatxsh") |>
+  summarise(
+    beta = mean(Estimate),
+    se   = sqrt(mean(`Std. Error`^2) + (1 + 1 / n()) * var(Estimate)),
+    .by  = c(lhs, weights)
+  ) |>
+  mutate(p = 2 * pnorm(-abs(beta / se))) |>
+  arrange(match(lhs, outcomes)) |>
+  as.data.frame() |>
+  print(digits = 3)
+```
+
+## Example of the full output
+
+Happiness without weights, first imputed data set (happiness has no missing values).
+
+```{r}
+#| label: summary-happiness
+summary(feols(sat ~ chentreatxsh + ..controls | local_num + date,
+              filter(cgss06, imp == 1), cluster = ~qs2))
+```
