@@ -13,7 +13,6 @@ The original analysis was written in Stata. This project re-estimates the main r
 | `lying_or_believing_replication_materials/` | Original code and data from the authors (unmodified) |
 | `figure/` | Figures |
 | `data_description.qmd` | Describes the CGSS 2006 sample: size, key variables, missing values |
-
 | `main_full_sample.qmd` | Main analysis (Table 2, single-item outcomes) on the full sample, with and without entropy balancing |
 | `main_shanghai.qmd` | The same outcomes using Shanghai respondents only, with and without weights |
 | `placebo05.qmd` | Placebo 1 (Figure 5, alternative cutoff dates), including entropy balancing recomputed for every cutoff, and Placebo 2 (Table 3, CGSS 2005) |
