@@ -9,7 +9,7 @@ execute:
   message: false
 ---
 
-This file reproduces the two placebo tests in the paper. The first varies the cutoff date within the 2006 survey. The second applies the 2006 cutoff to the 2005 survey.
+
 
 # Setup
 
@@ -32,11 +32,9 @@ data_dir <- "lying_or_believing_replication_materials/Replication"
 
 # Placebo 1: alternative cutoff dates (Figure 5)
 
-This test uses the 2006 survey. It replaces the actual cutoff (September 26) with every date from September 12 to October 28 and re-estimates the DID each time. If the purge drove the results, the estimates should peak at or near the actual date.
 
-## Load data
 
-The file holds five imputed data sets (`_mi_m` = 1 to 5; 0 is the unimputed original). The sample is restricted to provinces surveyed both before and after the cutoff (`inbetween == 1`).
+
 
 ```{r}
 #| label: load-data-2006
@@ -55,7 +53,7 @@ count(cgss06, imp)
 
 ## Check against Table 2
 
-With the actual cutoff and entropy balancing weights, this specification should return Model 6 of Table 2: 0.351 (0.185) for expressed support and -0.591 (0.235) for actual support. Estimates are pooled over imputations with Rubin's rules.
+
 
 ```{r}
 #| label: check-table-2
@@ -80,7 +78,7 @@ feols(
 
 ## Estimate one DID per cutoff date
 
-One Shanghai-by-after indicator is built per cutoff date. `sw()` then enters these indicators one at a time, so each cutoff gets its own regression, and `split` repeats them by imputation. Treatment and Shanghai main effects are absorbed by the date and district fixed effects.
+
 
 ```{r}
 #| label: cutoff-estimates
@@ -147,7 +145,7 @@ cutoff_est |>
   theme_bw()
 ```
 
-## Where do the estimates peak?
+
 
 ```{r}
 #| label: peak-dates
@@ -159,21 +157,7 @@ cutoff_est |>
   )
 ```
 
-Notes:
 
-- The paper describes this test as rerunning Model 6 of Table 2, which is weighted. The original code for the figure has no weights, and only the unweighted estimates match the published figure.
-- Unweighted, expressed support and the falsification index both peak on September 26, as the paper reports. Weighted, they do not: expressed support peaks on September 18, and the falsification index is highest on September 12, with September 25 and 26 close behind.
-- The text gives the range as September 12 to October 28, but the figure starts on September 14. The unweighted minimum for actual support (September 13) falls in the omitted part.
-- The original loop creates `chen` (the alternative cutoff) but puts `chentreat` (the actual cutoff) in the regression. This file uses the alternative cutoff, which is what reproduces the figure.
-
-## Entropy balancing recomputed for every cutoff
-
-The weighted estimates above reuse weights built for September 26, which need not balance the groups at other dates. Here the full sample is rebalanced separately for each cutoff, so that respondents interviewed before that date match those interviewed on or after it. The covariates are the ones in the authors' `ebalance` command. Two things differ from that command:
-
-- The authors start from survey weights. The released 2006 data do not contain them, so this section starts from equal weights.
-- Only six respondents have the lowest reliability rating (`qs_relia == 4`), all interviewed from September 29 on. Exact balance on that category is impossible for earlier cutoffs, so ratings 3 and 4 are merged.
-
-The cutoffs run from September 14, as in the published figure. On September 12 and 13 too few respondents were interviewed before the cutoff (28 and 65) for the algorithm to converge.
 
 ```{r}
 #| label: rebalance
@@ -278,14 +262,6 @@ bind_rows(rebalanced_est, filter(cutoff_est, scheme == "unweighted", cutoff %in%
   print(digits = 3)
 ```
 
-Notes:
-
-- The main result of the figure survives. The falsification index still peaks on September 26 (0.533, against 0.527 without weights), and actual support now reaches its minimum on that date (-0.509).
-- Expressed support no longer has its maximum on September 26 (0.320). It is higher around October 9-10 (0.360 and 0.373) and on two of the last cutoffs shown: October 26 (0.470) and October 28 (0.566, the overall maximum).
-- The estimates from October 23 on are unreliable: at most 37 Shanghai respondents were interviewed on or after those dates, and the standard errors are roughly twice as large.
-- With reused September 26 weights the peaks moved to September 18 and 12. Rebalancing removes that shift, which suggests it came from applying weights to groups they were not built for.
-- The September 26 estimates differ from Table 2 (0.351 and -0.591) because the survey weights are unavailable and the two lowest reliability ratings are merged.
-- The weights balance the pooled sample before and after each cutoff, not respondents within Shanghai.
 
 # Placebo 2: the 2005 survey (Table 3)
 
@@ -399,8 +375,3 @@ models <- list(
 map(models, summary)
 ```
 
-Notes:
-
-- Treatment is dropped from model (6) because it is fully determined by date and cannot be identified separately from the date fixed effects. The 0.120 (0.269) in the paper is reproduced when the last date (December 28) is the one dropped for collinearity; its value depends on which date is dropped and has no substantive meaning. The interaction term is unaffected.
-- The table note in the paper says entropy balancing is used in all models, but the original code uses the survey weight `weight` in models 1-3. This file follows the code.
-- The original code labels model 5 as having date fixed effects and no covariates, but its regression command does the opposite. The output above follows the actual specification.
